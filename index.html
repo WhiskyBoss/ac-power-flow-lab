@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AC 潮流求解 AC Power Flow Lab — Newton–Raphson 與 Jacobian</title>
+<style>
+:root{--bg:#0b1410;--panel:#122019;--panel2:#182a20;--ink:#e9f4ec;--mut:#9db8a8;--acc:#ffd166;--acc2:#4cc9f0;--good:#52e6a8;--bad:#ff6b81;--line:#274434}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:radial-gradient(1000px 500px at 15% -10%,#1d4030,transparent),var(--bg);color:var(--ink)}
+header{padding:22px 18px 8px;max-width:1180px;margin:auto}
+h1{margin:0;font-size:clamp(24px,4.5vw,38px)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);line-height:1.65;max-width:880px}
+.wrap{max-width:1180px;margin:auto;padding:12px 18px 30px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){.wrap{grid-template-columns:1.5fr 1fr}}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 12px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:17px}.card h2 small{color:var(--mut);font-weight:400}
+canvas{width:100%;height:auto;display:block;background:#08110c;border:1px solid var(--line);border-radius:12px}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+select{background:#0d1a12;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+button{background:#1e3a2a;color:var(--ink);border:1px solid #33604a;border-radius:10px;padding:9px 14px;font-size:14px;cursor:pointer}
+button:hover{background:#27503a}button.primary{background:var(--acc);color:#2a1d00;border-color:var(--acc);font-weight:700}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.stat{background:#0d1a12;border:1px solid var(--line);border-radius:12px;padding:10px}
+.stat .k{font-size:12px;color:var(--mut)}.stat .v{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+.tblwrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--mut)}
+.eq{font-family:ui-monospace,Menlo,monospace;background:#08110c;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.85;overflow-x:auto;white-space:nowrap}
+.note{color:var(--mut);font-size:13px;line-height:1.7}.hl{color:var(--acc)}.hl2{color:var(--acc2)}.ok{color:var(--good)}.warn{color:var(--bad)}
+footer{max-width:1180px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:12.5px;line-height:1.7}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px;color:var(--mut);margin-right:6px}
+.pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:11.5px;font-weight:700}
+.pill.slack{background:#ffd166;color:#2a1d00}.pill.pv{background:#4cc9f0;color:#04222e}.pill.pq{background:#3a5a48;color:#dff2e6}
+</style>
+</head>
+<body>
+<header>
+<h1><span class="en">AC Power Flow Lab · Newton–Raphson</span>AC 潮流求解實驗室</h1>
+<p class="sub">給定發電與負載，電網每個節點的電壓大小 |V| 與相角 θ 是多少？這是電力系統最基本的非線性方程組。
+本頁以 <b>Newton–Raphson 法</b>逐步求解：組 Y<sub>bus</sub>、算功率失配（mismatch）、組裝解析 <b>Jacobian</b>、解線性修正量，直到失配 &lt; 10<sup>−8</sup> pu。
+PV 節點無功越限時自動切換為 PQ 節點（節點型態切換），並顯示每一步的失配收斂過程。</p>
+<span class="badge">教學模型</span><span class="badge">基準 100 MVA</span><span class="badge">範例系統（非真實電網）</span>
+</header>
+
+<div class="wrap">
+<section class="card">
+<h2>電網單線圖 <small>節點顏色＝電壓 pu，線寬＝視在功率流量</small></h2>
+<canvas id="cv" width="720" height="460"></canvas>
+<div class="row">
+<button id="btnSolve" class="primary">⚡ 一次求解到底</button>
+<button id="btnStep">⏭ 單步 Newton 迭代</button>
+<button id="btnFlat">↺ 回到平坦啟動（flat start）</button>
+</div>
+<div class="grid">
+<div class="stat"><div class="k">狀態</div><div class="v" id="stStatus">未求解</div></div>
+<div class="stat"><div class="k">最大功率失配（pu）</div><div class="v" id="stMis">—</div></div>
+<div class="stat"><div class="k">系統總損耗 P<sub>loss</sub>（MW）</div><div class="v" id="stLoss">—</div></div>
+<div class="stat"><div class="k">Slack 節點出力（MW）</div><div class="v" id="stSlack">—</div></div>
+</div>
+<h2 style="margin-top:18px">節點結果</h2>
+<div class="tblwrap"><table id="tblBus"><thead><tr><th>節點</th><th>型態</th><th>|V| pu</th><th>θ °</th><th>P 注入 MW</th><th>Q 注入 Mvar</th></tr></thead><tbody></tbody></table></div>
+<h2 style="margin-top:18px">線路潮流</h2>
+<div class="tblwrap"><table id="tblLine"><thead><tr><th>線路</th><th>P from→to MW</th><th>Q from→to Mvar</th><th>|S| MVA</th><th>損耗 MW</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section>
+<div class="card">
+<h2>系統設定</h2>
+<label>範例系統</label>
+<select id="inCase">
+<option value="case4">4 節點環網（Slack + PV + 2×PQ）</option>
+<option value="case3">3 節點（Slack + PV + PQ）</option>
+<option value="case5">5 節點（Slack + 2×PV + 2×PQ）</option>
+</select>
+<label>負載倍率 <b id="vLoad"></b></label><input type="range" id="inLoad" min="0.3" max="2.2" step="0.05" value="1">
+<label>PV 節點電壓設定（pu） <b id="vVset"></b></label><input type="range" id="inVset" min="0.95" max="1.08" step="0.005" value="1.03">
+<label>PV 無功上限 Q<sub>max</sub>（Mvar，越限切 PQ） <b id="vQmax"></b></label><input type="range" id="inQmax" min="0" max="120" step="5" value="60">
+<label>線路電抗倍率（越長越弱） <b id="vX"></b></label><input type="range" id="inX" min="0.5" max="3" step="0.1" value="1">
+<p class="note">試試：負載拉到 1.8×、Q<sub>max</sub> 壓到 10 Mvar —— PV 節點撐不住電壓設定，會被切換成 PQ（Q 固定在上限、|V| 浮動），電壓明顯下陷。這正是真實潮流程式的 PV→PQ 切換邏輯。</p>
+</div>
+
+<div class="card" style="margin-top:14px">
+<h2>Newton 迭代紀錄 <small>二次收斂：失配每步約平方縮小</small></h2>
+<div class="tblwrap"><table id="tblIter"><thead><tr><th>#</th><th>max |ΔP|</th><th>max |ΔQ|</th><th>說明</th></tr></thead><tbody></tbody></table></div>
+<p class="note" id="iterNote">尚未迭代。平坦啟動：所有 θ=0、PQ 節點 |V|=1.0。</p>
+</div>
+
+<div class="card" style="margin-top:14px">
+<h2>Jacobian 組裝 <small>J = [[∂P/∂θ, ∂P/∂V],[∂Q/∂θ, ∂Q/∂V]]</small></h2>
+<div class="eq" id="eqJac">（求解後顯示最後一次迭代的 J）</div>
+<p class="note">未知數：非 Slack 節點的 θ、PQ 節點的 |V|。失配方程
+<span class="hl">ΔP<sub>i</sub> = P<sub>i</sub><sup>spec</sup> − Σ<sub>k</sub>|V<sub>i</sub>||V<sub>k</sub>|(G<sub>ik</sub>cosθ<sub>ik</sub>+B<sub>ik</sub>sinθ<sub>ik</sub>)</span>，
+ΔQ 類似。每步解 <span class="hl2">J·[Δθ; ΔV] = [ΔP; ΔQ]</span> 並更新。</p>
+</div>
+</section>
+</div>
+
+<footer>
+<p><b>模型說明（示意／教學模型）：</b>平衡三相、正序、π 型線路模型、範例參數（非任何真實電網）。未含變壓器分接頭、並聯補償投切、發電機能力曲線與電壓崩潰延拓（continuation power flow）；重載下 Newton 可能不收斂，頁面會誠實顯示。</p>
+<p>免責聲明：本網站為非營利教育用途之互動教學工具，僅供學習示範，不構成電力系統規劃、運轉或保護設定之專業建議。作者不對使用本工具所生之任何損失負責。</p>
+</footer>
+
+<script>
+"use strict";
+/* ============ 核心潮流求解（純函數，可測試） ============
+   bus: {name,type:'slack'|'pv'|'pq',P,Q (pu, generation-load net spec),
+         V (setpoint/initial),theta,Qmin,Qmax}
+   line:{from,to,r,x,b}  b = total line charging susceptance (pu)      */
+function buildYbus(n,lines){
+  var G=[],B=[],i,j;
+  for(i=0;i<n;i++){G.push(new Array(n).fill(0));B.push(new Array(n).fill(0));}
+  lines.forEach(function(L){
+    var den=L.r*L.r+L.x*L.x, g=L.r/den, b=-L.x/den, bc=(L.b||0)/2;
+    G[L.from][L.from]+=g; B[L.from][L.from]+=b+bc;
+    G[L.to][L.to]+=g;     B[L.to][L.to]+=b+bc;
+    G[L.from][L.to]-=g;   B[L.from][L.to]-=b;
+    G[L.to][L.from]-=g;   B[L.to][L.from]-=b;
+  });
+  return{G:G,B:B};
+}
+function powerInjections(V,th,Y){
+  var n=V.length,P=new Array(n).fill(0),Q=new Array(n).fill(0);
+  for(var i=0;i<n;i++)for(var k=0;k<n;k++){
+    var d=th[i]-th[k],c=Math.cos(d),s=Math.sin(d);
+    P[i]+=V[i]*V[k]*(Y.G[i][k]*c+Y.B[i][k]*s);
+    Q[i]+=V[i]*V[k]*(Y.G[i][k]*s-Y.B[i][k]*c);
+  }
+  return{P:P,Q:Q};
+}
+/* unknown ordering: theta of non-slack, then V of pq */
+function unknownIndex(buses){
+  var thIdx=[],vIdx=[];
+  buses.forEach(function(b,i){if(b.type!=="slack")thIdx.push(i);if(b.type==="pq")vIdx.push(i);});
+  return{thIdx:thIdx,vIdx:vIdx};
+}
+function mismatch(buses,V,th,Y){
+  var inj=powerInjections(V,th,Y),idx=unknownIndex(buses),f=[];
+  idx.thIdx.forEach(function(i){f.push(buses[i].P-inj.P[i]);});
+  idx.vIdx.forEach(function(i){f.push(buses[i].Q-inj.Q[i]);});
+  return{f:f,inj:inj,idx:idx};
+}
+/* analytic Jacobian */
+function jacobian(buses,V,th,Y){
+  var inj=powerInjections(V,th,Y),idx=unknownIndex(buses);
+  var rows=idx.thIdx.map(function(i){return{bus:i,kind:"P"};})
+    .concat(idx.vIdx.map(function(i){return{bus:i,kind:"Q"};}));
+  var cols=idx.thIdx.map(function(i){return{bus:i,kind:"th"};})
+    .concat(idx.vIdx.map(function(i){return{bus:i,kind:"V"};}));
+  var J=rows.map(function(r){return cols.map(function(c){
+    var i=r.bus,k=c.bus;
+    if(i!==k){
+      var d=th[i]-th[k],co=Math.cos(d),si=Math.sin(d);
+      if(r.kind==="P"&&c.kind==="th")return V[i]*V[k]*(Y.G[i][k]*si-Y.B[i][k]*co);
+      if(r.kind==="P"&&c.kind==="V") return V[i]*(Y.G[i][k]*co+Y.B[i][k]*si);
+      if(r.kind==="Q"&&c.kind==="th")return -V[i]*V[k]*(Y.G[i][k]*co+Y.B[i][k]*si);
+      return V[i]*(Y.G[i][k]*si-Y.B[i][k]*co);
+    }
+    if(r.kind==="P"&&c.kind==="th")return -inj.Q[i]-Y.B[i][i]*V[i]*V[i];
+    if(r.kind==="P"&&c.kind==="V") return inj.P[i]/V[i]+Y.G[i][i]*V[i];
+    if(r.kind==="Q"&&c.kind==="th")return inj.P[i]-Y.G[i][i]*V[i]*V[i];
+    return inj.Q[i]/V[i]-Y.B[i][i]*V[i];
+  });});
+  return{J:J,rows:rows,cols:cols};
+}
+function solveLinear(A,b){
+  var n=b.length,M=A.map(function(r,i){return r.concat([b[i]]);});
+  for(var c=0;c<n;c++){
+    var piv=c;for(var r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[piv][c]))piv=r;
+    if(Math.abs(M[piv][c])<1e-14)return null;
+    var tmp=M[c];M[c]=M[piv];M[piv]=tmp;
+    for(var r2=0;r2<n;r2++){if(r2===c)continue;var f=M[r2][c]/M[c][c];
+      for(var k=c;k<=n;k++)M[r2][k]-=f*M[c][k];}
+  }
+  return M.map(function(r,i){return r[n]/r[i];});
+}
+/* one Newton iteration; state {V,th}; returns new state + diagnostics */
+function newtonStep(buses,lines,state){
+  var Y=buildYbus(buses.length,lines);
+  var mm=mismatch(buses,state.V,state.th,Y);
+  var maxMis=Math.max.apply(null,mm.f.map(Math.abs).concat([0]));
+  var jac=jacobian(buses,state.V,state.th,Y);
+  var dx=solveLinear(jac.J,mm.f);
+  if(!dx)return{ok:false,maxMis:maxMis,f:mm.f,J:jac.J,idx:mm.idx};
+  var V=state.V.slice(),th=state.th.slice();
+  mm.idx.thIdx.forEach(function(bi,j){th[bi]+=dx[j];});
+  mm.idx.vIdx.forEach(function(bi,j){V[bi]+=dx[mm.idx.thIdx.length+j];});
+  var mm2=mismatch(buses,V,th,Y);
+  return{ok:true,V:V,th:th,maxMis:maxMis,
+    maxMisAfter:Math.max.apply(null,mm2.f.map(Math.abs).concat([0])),
+    f:mm.f,dx:dx,J:jac.J,idx:mm.idx,inj:mm.inj};
+}
+function flatStart(buses){
+  return{V:buses.map(function(b){return b.type==="pq"?1.0:b.V;}),
+         th:buses.map(function(){return 0;})};
+}
+/* full solve with PV->PQ Q-limit switching */
+function solvePowerFlow(busesIn,lines,opts){
+  var o=Object.assign({tol:1e-8,maxIter:50,enforceQ:true},opts||{});
+  var buses=busesIn.map(function(b){return Object.assign({},b);});
+  var Y=buildYbus(buses.length,lines);
+  var history=[],switched=[],state=flatStart(buses),converged=false,lastJ=null;
+  for(var round=0;round<8;round++){
+    converged=false;
+    for(var it=0;it<o.maxIter;it++){
+      var mm=mismatch(buses,state.V,state.th,Y);
+      var maxMis=Math.max.apply(null,mm.f.map(Math.abs).concat([0]));
+      var dP=0,dQ=0;
+      mm.idx.thIdx.forEach(function(_,j){dP=Math.max(dP,Math.abs(mm.f[j]));});
+      mm.idx.vIdx.forEach(function(_,j){dQ=Math.max(dQ,Math.abs(mm.f[mm.idx.thIdx.length+j]));});
+      history.push({iter:history.length,maxMis:maxMis,dP:dP,dQ:dQ,note:round?"切換後重解":""});
+      if(maxMis<o.tol){converged=true;break;}
+      var step=newtonStep(buses,lines,state);
+      lastJ=step.J;
+      if(!step.ok){converged=false;break;}
+      state={V:step.V,th:step.th};
+      if(state.V.some(function(v){return !isFinite(v)||v<0.2||v>2;})){converged=false;break;}
+    }
+    if(!converged||!o.enforceQ)break;
+    var inj=powerInjections(state.V,state.th,Y),viol=null;
+    buses.forEach(function(b,i){
+      if(b.type==="pv"){
+        if(b.Qmax!=null&&inj.Q[i]>b.Qmax+1e-9)viol={i:i,lim:b.Qmax,which:"Qmax"};
+        else if(b.Qmin!=null&&inj.Q[i]<b.Qmin-1e-9)viol={i:i,lim:b.Qmin,which:"Qmin"};
+      }});
+    if(!viol)break;
+    buses[viol.i].type="pq";buses[viol.i].Q=viol.lim;
+    switched.push({bus:viol.i,which:viol.which,lim:viol.lim});
+    history.push({iter:history.length,maxMis:null,dP:null,dQ:null,
+      note:"節點 "+(viol.i+1)+" PV→PQ（"+viol.which+"）"});
+  }
+  var injF=powerInjections(state.V,state.th,Y);
+  var flows=lines.map(function(L){return lineFlow(L,state.V,state.th);});
+  var loss=flows.reduce(function(s,f){return s+f.lossP;},0);
+  return{converged:converged,V:state.V,th:state.th,buses:buses,P:injF.P,Q:injF.Q,
+    history:history,switched:switched,flows:flows,lossP:loss,lastJ:lastJ,
+    iterations:history.filter(function(h){return h.maxMis!=null;}).length};
+}
+function lineFlow(L,V,th){
+  var den=L.r*L.r+L.x*L.x,g=L.r/den,b=-L.x/den,bc=(L.b||0)/2;
+  var i=L.from,k=L.to;
+  /* S_ik = V_i * conj((V_i-V_k)*y + V_i*j*bc) */
+  function flow(a,c){
+    var va=[V[a]*Math.cos(th[a]),V[a]*Math.sin(th[a])];
+    var vc=[V[c]*Math.cos(th[c]),V[c]*Math.sin(th[c])];
+    var dv=[va[0]-vc[0],va[1]-vc[1]];
+    var cur=[dv[0]*g-dv[1]*b - va[1]*bc, dv[0]*b+dv[1]*g + va[0]*bc];
+    return{P:va[0]*cur[0]+va[1]*cur[1], Q:va[1]*cur[0]-va[0]*cur[1]};
+  }
+  var fik=flow(i,k),fki=flow(k,i);
+  return{from:i,to:k,P:fik.P,Q:fik.Q,Prev:fki.P,Qrev:fki.Q,
+    S:Math.hypot(fik.P,fik.Q),lossP:fik.P+fki.P,lossQ:fik.Q+fki.Q};
+}
+/* ---- 範例系統（範例參數，pu，100 MVA 基準） ---- */
+function makeCase(name,opt){
+  var o=Object.assign({loadScale:1,vset:1.03,qmax:0.6,xScale:1},opt||{});
+  var cases={
+    case3:{buses:[
+      {name:"Bus 1 發電廠",type:"slack",P:0,Q:0,V:1.04,theta:0,x:0.18,y:0.30},
+      {name:"Bus 2 發電機",type:"pv",P:0.6,Q:0,V:o.vset,Qmin:-0.4,Qmax:o.qmax,x:0.82,y:0.30},
+      {name:"Bus 3 負載",type:"pq",P:-1.1*o.loadScale,Q:-0.55*o.loadScale,V:1,x:0.5,y:0.78}],
+      lines:[{from:0,to:1,r:0.02,x:0.06,b:0.03},{from:0,to:2,r:0.03,x:0.09,b:0.04},{from:1,to:2,r:0.025,x:0.07,b:0.035}]},
+    case4:{buses:[
+      {name:"Bus 1 Slack",type:"slack",P:0,Q:0,V:1.04,theta:0,x:0.16,y:0.26},
+      {name:"Bus 2 PV 發電",type:"pv",P:0.7,Q:0,V:o.vset,Qmin:-0.4,Qmax:o.qmax,x:0.84,y:0.26},
+      {name:"Bus 3 負載",type:"pq",P:-0.9*o.loadScale,Q:-0.45*o.loadScale,V:1,x:0.84,y:0.76},
+      {name:"Bus 4 負載",type:"pq",P:-0.7*o.loadScale,Q:-0.35*o.loadScale,V:1,x:0.16,y:0.76}],
+      lines:[{from:0,to:1,r:0.02,x:0.06,b:0.03},{from:1,to:2,r:0.025,x:0.08,b:0.04},
+             {from:2,to:3,r:0.02,x:0.06,b:0.03},{from:3,to:0,r:0.03,x:0.09,b:0.045},
+             {from:0,to:2,r:0.04,x:0.12,b:0.05}]},
+    case5:{buses:[
+      {name:"Bus 1 Slack",type:"slack",P:0,Q:0,V:1.04,theta:0,x:0.5,y:0.14},
+      {name:"Bus 2 PV",type:"pv",P:0.6,Q:0,V:o.vset,Qmin:-0.4,Qmax:o.qmax,x:0.12,y:0.42},
+      {name:"Bus 3 PV",type:"pv",P:0.5,Q:0,V:Math.min(1.06,o.vset+0.01),Qmin:-0.4,Qmax:o.qmax,x:0.88,y:0.42},
+      {name:"Bus 4 負載",type:"pq",P:-1.0*o.loadScale,Q:-0.5*o.loadScale,V:1,x:0.28,y:0.84},
+      {name:"Bus 5 負載",type:"pq",P:-0.8*o.loadScale,Q:-0.4*o.loadScale,V:1,x:0.74,y:0.84}],
+      lines:[{from:0,to:1,r:0.02,x:0.06,b:0.03},{from:0,to:2,r:0.02,x:0.06,b:0.03},
+             {from:1,to:3,r:0.03,x:0.09,b:0.04},{from:2,to:4,r:0.03,x:0.09,b:0.04},
+             {from:3,to:4,r:0.025,x:0.07,b:0.035},{from:1,to:2,r:0.04,x:0.11,b:0.05},
+             {from:0,to:3,r:0.045,x:0.13,b:0.05}]}
+  };
+  var c=cases[name]||cases.case4;
+  var lines=c.lines.map(function(L){return{from:L.from,to:L.to,r:L.r,x:L.x*o.xScale,b:L.b};});
+  return{buses:c.buses,lines:lines};
+}
+window.__app={buildYbus:buildYbus,powerInjections:powerInjections,mismatch:mismatch,
+  jacobian:jacobian,solveLinear:solveLinear,newtonStep:newtonStep,flatStart:flatStart,
+  solvePowerFlow:solvePowerFlow,lineFlow:lineFlow,makeCase:makeCase,unknownIndex:unknownIndex};
+
+/* ============ UI ============ */
+var $=function(id){return document.getElementById(id);};
+var S={buses:null,lines:null,state:null,history:[],result:null,stepCount:0};
+function fmt(x,n){return (x<0?"−":"")+Math.abs(x).toFixed(n==null?3:n);}
+function currentCase(){
+  return makeCase($("inCase").value,{loadScale:+$("inLoad").value,vset:+$("inVset").value,
+    qmax:+$("inQmax").value/100,xScale:+$("inX").value});
+}
+function syncLabels(){$("vLoad").textContent=(+$("inLoad").value).toFixed(2)+"×";
+  $("vVset").textContent=(+$("inVset").value).toFixed(3);
+  $("vQmax").textContent=$("inQmax").value;$("vX").textContent=(+$("inX").value).toFixed(1)+"×";}
+function resetFlat(){
+  var c=currentCase();S.buses=c.buses;S.lines=c.lines;
+  S.state=flatStart(S.buses);S.history=[];S.result=null;S.stepCount=0;
+  $("iterNote").textContent="平坦啟動：θ=0、PQ |V|=1.0。按「單步」看失配如何平方縮小，或一次求解。";
+  render(null);
+}
+function doSolve(){
+  var c=currentCase();
+  var res=solvePowerFlow(c.buses,c.lines,{});
+  S.buses=res.buses;S.lines=c.lines;S.state={V:res.V,th:res.th};
+  S.history=res.history;S.result=res;
+  $("iterNote").innerHTML=res.converged
+    ?"已收斂（"+res.iterations+" 次失配評估）"+(res.switched.length?"，含 PV→PQ 切換：節點 "+res.switched.map(function(s){return s.bus+1;}).join(","):"")+"。"
+    :"<span class='warn'>未收斂</span>：負載過重或線路太弱，Newton 發散——這在真實系統對應電壓崩潰鄰域。降低負載倍率再試。";
+  render(res);
+}
+function doStep(){
+  if(!S.buses||S.result)resetFlat();
+  var Y=buildYbus(S.buses.length,S.lines);
+  var mm=mismatch(S.buses,S.state.V,S.state.th,Y);
+  var maxMis=Math.max.apply(null,mm.f.map(Math.abs).concat([0]));
+  var dP=0,dQ=0;
+  mm.idx.thIdx.forEach(function(_,j){dP=Math.max(dP,Math.abs(mm.f[j]));});
+  mm.idx.vIdx.forEach(function(_,j){dQ=Math.max(dQ,Math.abs(mm.f[mm.idx.thIdx.length+j]));});
+  S.history.push({iter:S.stepCount,maxMis:maxMis,dP:dP,dQ:dQ,note:maxMis<1e-8?"已收斂 ✓":""});
+  if(maxMis>=1e-8){
+    var step=newtonStep(S.buses,S.lines,S.state);
+    if(step.ok){S.state={V:step.V,th:step.th};S.stepCount++;
+      $("iterNote").textContent="第 "+S.stepCount+" 步完成：失配 "+maxMis.toExponential(2)+" → "+step.maxMisAfter.toExponential(2)+" pu。";
+      S.lastJ=step.J;
+    }else $("iterNote").innerHTML="<span class='warn'>Jacobian 奇異，無法繼續。</span>";
+  }else{
+    /* check Q limits like full solver */
+    var inj=powerInjections(S.state.V,S.state.th,Y),sw=null;
+    S.buses.forEach(function(b,i){if(b.type==="pv"&&b.Qmax!=null&&inj.Q[i]>b.Qmax+1e-9)sw=i;});
+    if(sw!=null){S.buses[sw].type="pq";S.buses[sw].Q=S.buses[sw].Qmax;
+      S.history.push({iter:S.stepCount,maxMis:null,dP:null,dQ:null,note:"節點 "+(sw+1)+" PV→PQ（Qmax）"});
+      $("iterNote").textContent="PV 節點無功越限，已切換為 PQ，繼續迭代。";
+    }else $("iterNote").textContent="已收斂 ✓（失配 < 1e-8 pu）";
+  }
+  render(null);
+}
+function render(res){
+  var buses=S.buses,lines=S.lines,V=S.state.V,th=S.state.th;
+  var Y=buildYbus(buses.length,lines);
+  var inj=powerInjections(V,th,Y);
+  var mm=mismatch(buses,V,th,Y);
+  var maxMis=Math.max.apply(null,mm.f.map(Math.abs).concat([0]));
+  var flows=lines.map(function(L){return lineFlow(L,V,th);});
+  var loss=flows.reduce(function(s,f){return s+f.lossP;},0);
+  var slackI=buses.findIndex(function(b){return b.type==="slack";});
+  $("stStatus").innerHTML=S.history.length===0?"平坦啟動":(maxMis<1e-8?"<span class='ok'>已收斂 ✓</span>":"迭代中…");
+  $("stMis").textContent=maxMis.toExponential(2);
+  $("stLoss").textContent=fmt(loss*100,2);
+  $("stSlack").textContent=fmt(inj.P[slackI]*100,1);
+  $("tblBus").querySelector("tbody").innerHTML=buses.map(function(b,i){
+    return "<tr><td>"+b.name+"</td><td><span class='pill "+b.type+"'>"+b.type.toUpperCase()+"</span></td><td>"+
+      fmt(V[i],4)+"</td><td>"+fmt(th[i]*180/Math.PI,2)+"</td><td>"+fmt(inj.P[i]*100,1)+"</td><td>"+fmt(inj.Q[i]*100,1)+"</td></tr>";
+  }).join("");
+  $("tblLine").querySelector("tbody").innerHTML=flows.map(function(f){
+    return "<tr><td>"+(f.from+1)+" → "+(f.to+1)+"</td><td>"+fmt(f.P*100,1)+"</td><td>"+fmt(f.Q*100,1)+
+      "</td><td>"+fmt(f.S*100,1)+"</td><td>"+fmt(f.lossP*100,2)+"</td></tr>";
+  }).join("");
+  $("tblIter").querySelector("tbody").innerHTML=S.history.length?S.history.map(function(h){
+    return "<tr><td>"+h.iter+"</td><td>"+(h.dP==null?"—":h.dP.toExponential(2))+"</td><td>"+
+      (h.dQ==null?"—":h.dQ.toExponential(2))+"</td><td style='text-align:left'>"+(h.note||"")+"</td></tr>";
+  }).join(""):"<tr><td colspan='4' style='text-align:left'>尚無紀錄</td></tr>";
+  var J=(res&&res.lastJ)||S.lastJ;
+  if(J){
+    var idx=unknownIndex(buses);
+    var colNames=idx.thIdx.map(function(i){return "θ"+(i+1);}).concat(idx.vIdx.map(function(i){return "V"+(i+1);}));
+    var rowNames=idx.thIdx.map(function(i){return "ΔP"+(i+1);}).concat(idx.vIdx.map(function(i){return "ΔQ"+(i+1);}));
+    $("eqJac").textContent="      "+colNames.map(function(c){return ("     "+c).slice(-7);}).join("")+"\n"+
+      J.map(function(r,i){return (rowNames[i]+"    ").slice(0,6)+r.map(function(v){return ("      "+fmt(v,2)).slice(-7);}).join("");}).join("\n");
+  }
+  draw(buses,lines,V,th,flows);
+}
+function draw(buses,lines,V,th,flows){
+  var cv=$("cv");if(!cv)return;var ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  function pos(b){return[b.x*W,b.y*H];}
+  lines.forEach(function(L,li){
+    var a=pos(buses[L.from]),b=pos(buses[L.to]),f=flows[li];
+    ctx.strokeStyle=f.P>=0?"rgba(255,209,102,.85)":"rgba(76,201,240,.85)";
+    ctx.lineWidth=1.5+Math.min(9,Math.abs(f.S)*7);
+    ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+    var mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2;
+    var ang=Math.atan2(b[1]-a[1],b[0]-a[0])+(f.P>=0?0:Math.PI);
+    ctx.fillStyle="#e9f4ec";ctx.beginPath();
+    ctx.moveTo(mx+Math.cos(ang)*9,my+Math.sin(ang)*9);
+    ctx.lineTo(mx+Math.cos(ang+2.5)*7,my+Math.sin(ang+2.5)*7);
+    ctx.lineTo(mx+Math.cos(ang-2.5)*7,my+Math.sin(ang-2.5)*7);ctx.fill();
+    ctx.fillStyle="#9db8a8";ctx.font="12px sans-serif";ctx.textAlign="center";
+    ctx.fillText(fmt(Math.abs(f.P)*100,0)+" MW",mx,my-10);
+  });
+  buses.forEach(function(b,i){
+    var p=pos(b);
+    var t=Math.max(0,Math.min(1,(V[i]-0.9)/0.18));
+    var col="rgb("+Math.round(255-160*t)+","+Math.round(110+120*t)+",110)";
+    ctx.fillStyle=col;ctx.beginPath();ctx.arc(p[0],p[1],27,0,7);ctx.fill();
+    ctx.strokeStyle="#e9f4ec";ctx.lineWidth=2;ctx.stroke();
+    ctx.fillStyle="#0b1410";ctx.font="bold 13px sans-serif";ctx.textAlign="center";
+    ctx.fillText("B"+(i+1),p[0],p[1]-2);
+    ctx.font="11px sans-serif";ctx.fillText(b.type.toUpperCase(),p[0],p[1]+12);
+    ctx.fillStyle="#e9f4ec";ctx.font="13px sans-serif";
+    ctx.fillText(fmt(V[i],3)+" pu ∠"+fmt(th[i]*180/Math.PI,1)+"°",p[0],p[1]+46);
+  });
+  ctx.textAlign="left";
+}
+$("btnSolve").addEventListener("click",doSolve);
+$("btnStep").addEventListener("click",doStep);
+$("btnFlat").addEventListener("click",resetFlat);
+["inLoad","inVset","inQmax","inX"].forEach(function(id){
+  $(id).addEventListener("input",function(){syncLabels();resetFlat();});});
+$("inCase").addEventListener("change",resetFlat);
+syncLabels();resetFlat();doSolve();
+</script>
+</body>
+</html>
